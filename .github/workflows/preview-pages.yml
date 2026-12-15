@@ -1,0 +1,66 @@
+name: Deploy Alexandrite preview
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: alexandrite-preview-pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pinned editor source
+        uses: actions/checkout@v4
+        with:
+          repository: sandeepdolai/Paperxlink
+          ref: 88c10066502af30f636c8cb17b099d9be7d4e4db
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build standalone demo and run unit tests
+        run: |
+          unset PAPERSTISH_SUPABASE_URL PAPERSTISH_SUPABASE_PUBLIC_KEY PAPERSTISH_CLEAN_ROUTES
+          npm test
+      - name: Isolate preview data and prepare static site
+        run: |
+          rm -rf dist/assets/cloud
+          rm -f dist/_redirects dist/auth.html
+          node --input-type=module <<'JS'
+          import {readFileSync,writeFileSync} from 'node:fs';
+          const path='dist/assets/js/project-store.js';
+          const src=readFileSync(path,'utf8');
+          const keys=['paperstish-project-v1','paperstish-v1','profile-editor-v2'];
+          for(const key of keys)if(!src.includes("'"+key+"'"))throw Error('Preview storage anchor not found: '+key);
+          let out=src;
+          for(const key of keys)out=out.replaceAll("'"+key+"'","'alexandrite-preview:"+key+"'");
+          writeFileSync(path,out);
+          const editor='dist/assets/js/profile-editor.js';
+          const js=readFileSync(editor,'utf8');
+          if(!js.includes('if(!window.PaperStishCloud)return key;'))throw Error('Editor storage anchor not found');
+          writeFileSync(editor,js.replace('if(!window.PaperStishCloud)return key;',"if(!window.PaperStishCloud)return 'alexandrite-preview:'+key;"));
+          const html=readFileSync('dist/profile-editor.html','utf8');
+          if(html.includes('assets/cloud/config.js')||html.includes('assets/js/cloud-session.js'))throw Error('Preview must be offline from production');
+          writeFileSync('dist/index.html','<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Alexandrite Preview</title></head><body style="font:16px system-ui;background:#111;color:#fff;max-width:480px;margin:60px auto;padding:24px"><h1>Alexandrite Preview</h1><p>Standalone editor. Changes are stored only in this browser. Publishing and live billing are unavailable.</p><p><a style="color:white" href="./profile-editor.html">Open editor</a></p><p>Choose Design → Layout → Alexandrite.</p></body></html>');
+          JS
+          touch dist/.nojekyll
+          test -s dist/profile-editor.html
+      - name: Package preview
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy preview
+        id: deployment
+        uses: actions/deploy-pages@v4
